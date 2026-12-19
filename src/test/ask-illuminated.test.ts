@@ -146,3 +146,35 @@ describe("Illuminated Book online hadith collections", () => {
     expect(kept[0]?.label).toBe("سنن أبي داود، الحديث 1 (حكم الألباني: صحيح)");
   });
 });
+
+describe("Illuminated Book history books", () => {
+  it("turns a book's editing marks into plain paragraphs", async () => {
+    const { cleanChapter } = await import("@/quran/lib/history-books");
+    const raw = "# على ما ذكره سيف بن عمر في هذه السنة قبل فتح دمشق، وتبعه أبو\n~~جعفر بن جرير. PageV09P545\n### ||| [فصل]\n# وقال خليفة: كانت يوم الاثنين ms012\n";
+    expect(cleanChapter(raw)).toBe("على ما ذكره سيف بن عمر في هذه السنة قبل فتح دمشق، وتبعه أبو جعفر بن جرير.\nوقال خليفة: كانت يوم الاثنين");
+  });
+
+  it("opens one chapter per book, best-ranked first", async () => {
+    const { pickHistoryChapters } = await import("@/quran/lib/ask-illuminated");
+    const chapter = (id: string, title: string) => ({ book: { id, title: id, url: "" } as never, title, start: 0, size: 1 });
+    const picked = pickHistoryChapters([chapter("bidaya", "أ"), chapter("bidaya", "ب"), chapter("kamil", "ج"), chapter("tabari", "د"), chapter("dhahabi", "هـ")]);
+    expect(picked.map((c) => c.title)).toEqual(["أ", "ج", "د"]);
+    const person = pickHistoryChapters([chapter("kamil", "ذكر إسلام عمر بن الخطاب"), chapter("dhahabi", "عبد الله بن عمر بن الخطاب"), chapter("dhahabi", "عمر بن الخطاب بن نفيل")], 3, "عمر بن الخطاب");
+    expect(person.map((c) => c.title)).toEqual(["عمر بن الخطاب بن نفيل", "ذكر إسلام عمر بن الخطاب"]);
+  });
+
+  it("lets the history books lead when no verse answers, and names them in the sources", () => {
+    const history = [{ book: { id: "bidaya" as const, title: "البداية والنهاية لابن كثير" as const }, chapter: "وقعة اليرموك", parts: ["كانت وقعة اليرموك في رجب سنة خمس عشرة."] }];
+    const answer = composeAnswer("متى كانت وقعة اليرموك؟", [], [], [], "story", history);
+    expect(answer).toContain("وأقربه ما في البداية والنهاية لابن كثير تحت باب «وقعة اليرموك»");
+    expect(answer).toContain("### من كتب السيرة والتاريخ");
+    expect(answer).toContain("جُمع هذا الجواب بنصّه من: البداية والنهاية لابن كثير.");
+  });
+
+  it("does not take a word that only starts like the asked name for the name itself", async () => {
+    const { coversEveryWord } = await import("@/quran/lib/ask-illuminated");
+    const verses = [indexEntry({ id: "q3:33", label: "سورة آل عمران، الآية 33", text: "إن الله اصطفى آدم ونوحا وآل إبراهيم وآل عمران على العالمين\nالتفسير الميسر: فصل الخطاب" })];
+    expect(coversEveryWord("من هو عمر بن الخطاب؟", verses)).toBe(false);
+    expect(coversEveryWord("من هم آل عمران؟", verses)).toBe(true);
+  });
+});

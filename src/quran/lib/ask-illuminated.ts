@@ -3,6 +3,7 @@ import { readHadithList } from "./hadith-list";
 import { localizeReference } from "./localized-content";
 import { TOPICS } from "./illuminated-topics";
 import { understandQuestion, type QuestionKind } from "./illuminated-question";
+import { loadHistoryChapters, readHistoryChapter, type HistoryBook, type HistoryChapter } from "./history-books";
 export type CorpusEntry = { id: string; label: string; text: string };
 
 export type IlluminatedAnswer =
@@ -76,9 +77,10 @@ type QueryTerm = { text: string; weight: number; original: boolean; source: numb
 export function buildQueryTerms(question: string): QueryTerm[] {
   const terms = new Map<string, QueryTerm>();
   let source = 0;
+  // A word the question itself uses stays its own word, even when an earlier word's topic already listed it.
   const add = (text: string, weight: number, original: boolean) => {
     const known = terms.get(text);
-    if (!known || known.weight < weight) terms.set(text, { text, weight, original: original || !!known?.original, source: known?.source ?? source });
+    if (!known || known.weight < weight) terms.set(text, { text, weight, original: original || !!known?.original, source: known && (known.original || !original) ? known.source : source });
   };
   const addWithTopics = (base: string, weight: number) => {
     add(base, weight, true);
@@ -96,6 +98,8 @@ export function buildQueryTerms(question: string): QueryTerm[] {
     addWithTopics(base, 1);
     // Verb forms: "أتوب" / "يتوب" also look for "توب".
     if (base.length >= 4 && /^[ايتن]/.test(base)) addWithTopics(base.slice(1), 0.8);
+    // A name of origin: "الأيوبي" also looks for "أيوب".
+    if (base.length >= 5 && base.endsWith("ي")) add(base.slice(0, -1), 0.8, true);
   }
   // Questions in the app's other languages reach the Arabic passages through the topic list.
   const foreign = question.toLowerCase();
@@ -190,6 +194,17 @@ export function searchCorpus(question: string, entries: IndexedEntry[], limit = 
     if (chosen.length >= limit) break;
   }
   return chosen;
+}
+
+/** True when one passage holds every word of the question as a whole word, not just a word that starts like it. */
+export function coversEveryWord(question: string, entries: IndexedEntry[]): boolean {
+  const forms = new Map<number, string[]>();
+  for (const term of buildQueryTerms(question)) if (term.original) forms.set(term.source, [...(forms.get(term.source) ?? []), term.text]);
+  const groups = Array.from(forms.values());
+  return groups.length > 0 && entries.some((item) => {
+    const words = item.words ?? wordsOf(item.norm);
+    return groups.every((group) => group.some((form) => words.includes(` ${form} `)));
+  });
 }
 
 /** Books the answer is built from. The first lives inside the app; the others are read online per verse. */
@@ -300,6 +315,8 @@ const OPENING: Record<QuestionKind, (asked: string) => string> = {
   meaning: (q) => `سألتَ عن «${q}»، وأقرب ما يوضّح المعنى قول الله تعالى في`,
   general: (q) => `أقرب ما ورد في سؤالك «${q}» هو قول الله تعالى في`,
 };
+/** What a sira or history book says under one of its chapters. */
+export type HistoryExcerpt = { book: Pick<HistoryBook, "id" | "title">; chapter: string; parts: string[] };
 /** A book's excerpt longer than this gets its key sentence lifted into the highlights. */
 const HIGHLIGHT_FROM = 300;
 
@@ -308,7 +325,7 @@ const HIGHLIGHT_FROM = 300;
  * key sentence of each book, the verses, what each book says, hadith, then the sources.
  * Every statement is quoted from a named reference.
  */
-export function composeAnswer(question: string, verses: CorpusEntry[], excerpts: BookExcerpt[], hadith: CorpusEntry[], kind: QuestionKind = understandQuestion(normalizeArabic(question)).kind): string {
+export function composeAnswer(question: string, verses: CorpusEntry[], excerpts: BookExcerpt[], hadith: CorpusEntry[], kind: QuestionKind = understandQuestion(normalizeArabic(question)).kind, history: HistoryExcerpt[] = []): string {
   const parts: string[] = [];
   const asked = question.replace(/[؟?]+\s*$/, "").trim();
   const books = [...booksFor(kind), ...REFERENCE_BOOKS.filter((book) => !BOOKS_FOR[kind].includes(book.id))];
@@ -318,6 +335,12 @@ export function composeAnswer(question: string, verses: CorpusEntry[], excerpts:
     parts.push("### خلاصة الجواب");
     parts.push(`${OPENING[kind](asked)} ${shortLabel(lead.label)}: ﴿${verseOf(lead)}﴾.`);
     if (summary) parts.push(`ومعناه كما في التفسير الميسر: ${summary}`);
+  } else if (history[0]) {
+    // No verse speaks of it directly (a companion, a later event): the history books lead.
+    const first = history[0];
+    parts.push("### خلاصة الجواب");
+    parts.push(`سألتَ عن «${asked}»، وقد جاء خبر ذلك في كتب السيرة والتاريخ، وأقربه ما في ${first.book.title} تحت باب «${first.chapter}»:`);
+    parts.push(pickExcerpts(first.parts.join("\n"), question, 1, 320)[0] ?? "");
   } else if (hadith[0]) {
     parts.push("### خلاصة الجواب");
     parts.push(`أقرب ما ورد في سؤالك «${asked}» هو ما جاء في ${shortLabel(hadith[0].label)}، ونصه في قسم الأحاديث أدناه.`);
@@ -343,6 +366,13 @@ export function composeAnswer(question: string, verses: CorpusEntry[], excerpts:
     used.push(book.title);
     parts.push(`### ${book.heading} — ${book.title}`);
     for (const e of fromBook) parts.push(`**عند ${shortLabel(e.verse.label)}:** ${e.parts.join(" … ")}`);
+  }
+  if (history.length) {
+    parts.push("### من كتب السيرة والتاريخ");
+    for (const h of history) {
+      parts.push(`**${h.book.title} — باب «${h.chapter}»:** ${h.parts.join(" … ")}`);
+      used.push(h.book.title);
+    }
   }
   if (hadith.length) {
     parts.push("### من الأحاديث");
@@ -449,6 +479,54 @@ async function sunanIndex(): Promise<IndexedEntry[]> {
   return sunanReady;
 }
 
+/** Questions the sira and history books are opened for; rulings and worship are answered from fiqh. */
+const HISTORY_KINDS: QuestionKind[] = ["story", "general", "why", "meaning"];
+const HISTORY_CHAPTERS = 3;
+let historyIndex: { items: IndexedEntry[]; byId: Map<string, HistoryChapter> } | null = null;
+
+/** Books of biographies come first when the question asks who someone is. */
+const BIOGRAPHY_FIRST = ["dhahabi", "bidaya", "kamil", "tabari", "hisham"];
+const PERSON_QUESTION = /^(من هو|من هي|من كان|من كانت|من يكون|ترجمه|سيره) /;
+
+/**
+ * Picks at most one chapter per book from those the search ranked best. For a question
+ * about a person, a chapter named after that person (a biography) wins over a chapter
+ * that only mentions the name, and the biography books come first.
+ */
+export function pickHistoryChapters(ranked: HistoryChapter[], limit = HISTORY_CHAPTERS, person = ""): HistoryChapter[] {
+  const named = (chapter: HistoryChapter) => (person && normalizeArabic(chapter.title).startsWith(person) ? 0 : 1);
+  const ordered = person ? [...ranked].sort((a, b) => named(a) - named(b) || BIOGRAPHY_FIRST.indexOf(a.book.id) - BIOGRAPHY_FIRST.indexOf(b.book.id)) : ranked;
+  const best = new Map<string, HistoryChapter>();
+  for (const chapter of ordered) if (!best.has(chapter.book.id)) best.set(chapter.book.id, chapter);
+  return Array.from(best.values()).slice(0, limit);
+}
+
+/** Chapters whose titles speak of everything the question asks about. */
+async function findHistoryChapters(question: string): Promise<HistoryChapter[]> {
+  if (!historyIndex) {
+    const chapters = await loadHistoryChapters();
+    if (!chapters.length) return [];
+    const byId = new Map<string, HistoryChapter>();
+    const items = chapters.map((chapter, i) => {
+      byId.set(`h${i}`, chapter);
+      return indexEntry({ id: `h${i}`, label: "", text: chapter.title });
+    });
+    historyIndex = { items, byId };
+  }
+  const { byId } = historyIndex;
+  // Books come in the order of HISTORY_BOOKS, so the first match of each is its best-ranked chapter.
+  const search = (asked: string) => searchCorpus(asked, historyIndex?.items ?? [], 40, 1).flatMap((entry) => byId.get(entry.id) ?? []);
+  const normalized = normalizeArabic(question);
+  let ranked = search(question);
+  if (!ranked.length) {
+    // Chapter titles seldom carry a name of origin ("صلاح الدين الأيوبي"): look again without it.
+    const shorter = normalized.split(" ").filter((word) => !(word.length >= 6 && word.startsWith("ال") && word.endsWith("ي"))).join(" ");
+    if (shorter !== normalized) ranked = search(shorter);
+  }
+  const person = PERSON_QUESTION.test(`${understandQuestion(normalized).search} `) ? understandQuestion(normalized).search.replace(PERSON_QUESTION, "").trim() : "";
+  return pickHistoryChapters(ranked, HISTORY_CHAPTERS, person);
+}
+
 const VERSES_IN_ANSWER = 4;
 /** Verses whose books are opened online; the rest are answered from the app's own tafsir. */
 const VERSES_WITH_BOOKS = 2;
@@ -459,12 +537,18 @@ export async function askIlluminated(question: string, language: AppLanguage = q
     return { ok: false, error: "اكتب سؤالًا من ثلاثة أحرف على الأقل." };
   }
   try {
-    const [index, sunan] = await Promise.all([loadIndex(), language === "ar" ? sunanIndex().catch(() => []) : []]);
     const { kind } = understandQuestion(normalizeArabic(trimmed));
-    const verses = searchCorpus(trimmed, index.quran, VERSES_IN_ANSWER, 0.5);
+    const [index, sunan, chapters] = await Promise.all([
+      loadIndex(),
+      language === "ar" ? sunanIndex().catch(() => []) : [],
+      language === "ar" && HISTORY_KINDS.includes(kind) ? findHistoryChapters(trimmed).catch(() => []) : [],
+    ]);
+    let verses = searchCorpus(trimmed, index.quran, VERSES_IN_ANSWER, 0.5);
+    // A verse that speaks of the whole question leads the answer; otherwise the history books may.
+    const verseCoversAll = !chapters.length || coversEveryWord(trimmed, index.quran);
     // A hadith is quoted only when it covers the question, not for one shared word.
     const hadith = searchCorpus(trimmed, sunan.length ? [...index.hadith, ...sunan] : index.hadith, kind === "ruling" ? 3 : 2, 0.75);
-    if (!verses.length && !hadith.length) {
+    if (!verses.length && !hadith.length && !chapters.length) {
       return { ok: false, error: "لم أجد نصًا مطابقًا في القرآن والتفسير الموثق. جرّب إعادة صياغة السؤال بكلمات أوضح." };
     }
     if (language !== "ar") {
@@ -474,18 +558,33 @@ export async function askIlluminated(question: string, language: AppLanguage = q
       return { ok: true, answer, references: matches };
     }
     const wanted = verses.slice(0, VERSES_WITH_BOOKS).flatMap((verse) => booksFor(kind).map((book) => ({ book, verse })));
-    const excerpts: BookExcerpt[] = await Promise.all(wanted.map(async ({ book, verse }) => {
-      const [, surah, ayah] = /^q(\d+):(\d+)$/.exec(verse.id) ?? [];
-      const text = surah && ayah ? await loadReferenceText(book.edition, Number(surah), Number(ayah)) : "";
-      return { book, verse, parts: pickExcerpts(text, trimmed, book.id === "saadi" ? 2 : 3) };
-    }));
-    const reached = excerpts.filter((e) => e.parts.length);
+    const [excerpts, history] = await Promise.all([
+      Promise.all(wanted.map(async ({ book, verse }): Promise<BookExcerpt> => {
+        const [, surah, ayah] = /^q(\d+):(\d+)$/.exec(verse.id) ?? [];
+        const text = surah && ayah ? await loadReferenceText(book.edition, Number(surah), Number(ayah)) : "";
+        return { book, verse, parts: pickExcerpts(text, trimmed, book.id === "saadi" ? 2 : 3) };
+      })),
+      Promise.all(chapters.map(async (chapter): Promise<HistoryExcerpt> => {
+        const text = await readHistoryChapter(chapter);
+        return { book: chapter.book, chapter: chapter.title, parts: text ? pickExcerpts(text, trimmed, 3, 600) : [] };
+      })).then((list) => list.filter((h) => h.parts.length)),
+    ]);
+    let reached = excerpts.filter((e) => e.parts.length);
+    if (history.length && !verseCoversAll) {
+      // Verses that share only a word with the question would mislead; the history books answer it.
+      verses = [];
+      reached = [];
+    }
+    if (!verses.length && !hadith.length && !history.length) {
+      return { ok: false, error: "تعذّر الوصول إلى كتب السيرة والتاريخ الآن. تأكد من اتصالك بالإنترنت ثم أعد المحاولة." };
+    }
     const references: CorpusEntry[] = [
       ...verses,
       ...reached.map((e) => ({ id: `${e.book.id}:${e.verse.id.slice(1)}`, label: `${e.book.title} — ${shortLabel(e.verse.label)}`, text: e.parts.join("\n\n…\n\n") })),
+      ...history.map((h, i) => ({ id: `history:${h.book.id}:${i}`, label: `${h.book.title} — ${h.chapter}`, text: h.parts.join("\n\n…\n\n") })),
       ...hadith,
     ];
-    return { ok: true, answer: composeAnswer(trimmed, verses, reached, hadith, kind), references, ...(verses.length && !reached.length ? { offline: true } : {}) };
+    return { ok: true, answer: composeAnswer(trimmed, verses, reached, hadith, kind, history), references, ...(verses.length && !reached.length ? { offline: true } : {}) };
   } catch {
     return { ok: false, error: "تعذر البحث في النصوص الموثقة داخل التطبيق. حاول مرة أخرى." };
   }
