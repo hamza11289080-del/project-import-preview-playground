@@ -207,6 +207,37 @@ export function coversEveryWord(question: string, entries: IndexedEntry[]): bool
   });
 }
 
+/** Words of the question must meet within this many words of a text for it to count as speaking of the question. */
+const NEAR_WORDS = 40;
+
+/**
+ * How well a chapter speaks of the question; 0 when it does not. Its text must bring every
+ * word of the question together within a short span: words scattered across a long chapter
+ * (a city in one year's events, a people in another) do not make it an answer. Each word
+ * the title itself holds adds 100, so a chapter named after the question comes first.
+ */
+export function mentionsTogether(question: string, label: string, text: string): number {
+  const forms = new Map<number, string[]>();
+  // Related words count too ("مقتل" for "قتل").
+  for (const term of buildQueryTerms(question)) forms.set(term.source, [...(forms.get(term.source) ?? []), term.text]);
+  const groups = Array.from(forms.values());
+  if (!groups.length) return 0;
+  const inLabel = wordsOf(normalizeArabic(label));
+  // A word the chapter's title already holds counts as present throughout the chapter.
+  const open = groups.filter((group) => !group.some((form) => inLabel.includes(` ${form}`)));
+  if (!open.length) return 1000;
+  const last = open.map(() => -1);
+  let together = 0;
+  wordsOf(normalizeArabic(text)).trim().split(" ").forEach((word, at) => {
+    open.forEach((group, g) => {
+      if (group.some((form) => word === form || (form.length >= 3 && word.startsWith(form)))) last[g] = at;
+    });
+    const oldest = Math.min(...last);
+    if (oldest >= 0 && at - oldest <= NEAR_WORDS && last.includes(at)) together += 1;
+  });
+  return together ? (groups.length - open.length) * 100 + Math.min(together, 50) : 0;
+}
+
 /** Books the answer is built from. The first lives inside the app; the others are read online per verse. */
 export const REFERENCE_BOOKS = [
   { id: "saadi", edition: "ar-tafseer-al-saddi", title: "تفسير السعدي", heading: "الشرح" },
@@ -371,7 +402,7 @@ export function composeAnswer(question: string, verses: CorpusEntry[], excerpts:
     parts.push("### من كتب السيرة والتاريخ");
     for (const h of history) {
       parts.push(`**${h.book.title} — باب «${h.chapter}»:** ${h.parts.join(" … ")}`);
-      used.push(h.book.title);
+      if (!used.includes(h.book.title)) used.push(h.book.title);
     }
   }
   if (hadith.length) {
@@ -487,44 +518,77 @@ let historyIndex: { items: IndexedEntry[]; byId: Map<string, HistoryChapter> } |
 /** Books of biographies come first when the question asks who someone is. */
 const BIOGRAPHY_FIRST = ["dhahabi", "bidaya", "kamil", "tabari", "hisham"];
 const PERSON_QUESTION = /^(من هو|من هي|من كان|من كانت|من يكون|ترجمه|سيره) /;
+/** A word naming where someone is from ("الأيوبي"); chapter titles seldom carry it. */
+const isOrigin = (word: string) => word.length >= 6 && word.startsWith("ال") && word.endsWith("ي");
+
+/** The name asked about in a "who is" question, without its word of origin; "" for other questions. */
+export function personOf(question: string): string {
+  const asked = understandQuestion(normalizeArabic(question)).search;
+  return PERSON_QUESTION.test(`${asked} `) ? asked.replace(PERSON_QUESTION, "").split(" ").filter((word) => !isOrigin(word)).join(" ").trim() : "";
+}
 
 /**
  * Picks at most one chapter per book from those the search ranked best. For a question
  * about a person, a chapter named after that person (a biography) wins over a chapter
  * that only mentions the name, and the biography books come first.
  */
-export function pickHistoryChapters(ranked: HistoryChapter[], limit = HISTORY_CHAPTERS, person = ""): HistoryChapter[] {
-  const named = (chapter: HistoryChapter) => (person && normalizeArabic(chapter.title).startsWith(person) ? 0 : 1);
+export function pickHistoryChapters(ranked: HistoryChapter[], limit = HISTORY_CHAPTERS, person = "", perBook = 1): HistoryChapter[] {
+  const named = (chapter: HistoryChapter) => {
+    const title = person ? normalizeArabic(chapter.title) : "";
+    return person && title.startsWith(person) ? 0 : person && title.includes(person) ? 1 : 2;
+  };
   const ordered = person ? [...ranked].sort((a, b) => named(a) - named(b) || BIOGRAPHY_FIRST.indexOf(a.book.id) - BIOGRAPHY_FIRST.indexOf(b.book.id)) : ranked;
-  const best = new Map<string, HistoryChapter>();
-  for (const chapter of ordered) if (!best.has(chapter.book.id)) best.set(chapter.book.id, chapter);
-  return Array.from(best.values()).slice(0, limit);
+  const taken = new Map<string, number>();
+  const picked: HistoryChapter[] = [];
+  for (const chapter of ordered) {
+    const count = taken.get(chapter.book.id) ?? 0;
+    if (count >= perBook) continue;
+    taken.set(chapter.book.id, count + 1);
+    picked.push(chapter);
+  }
+  return picked.slice(0, limit);
 }
 
-/** Chapters whose titles speak of everything the question asks about. */
-async function findHistoryChapters(question: string): Promise<HistoryChapter[]> {
+/** Chapters read to look inside their text when too few titles answer the question. */
+const HISTORY_CANDIDATES = 10;
+/** Chapters read when their titles and telling words already hold the whole question. */
+const HISTORY_SURE = 6;
+
+/**
+ * Chapters likely to answer the question, best first: those whose title and telling words
+ * hold everything asked about, then chapters holding half of it. The
+ * caller reads them and keeps the ones whose own text does speak of the whole question.
+ */
+export async function findHistoryChapters(question: string): Promise<HistoryChapter[]> {
   if (!historyIndex) {
     const chapters = await loadHistoryChapters();
     if (!chapters.length) return [];
     const byId = new Map<string, HistoryChapter>();
     const items = chapters.map((chapter, i) => {
       byId.set(`h${i}`, chapter);
-      return indexEntry({ id: `h${i}`, label: "", text: chapter.title });
+      // The title is the first line, so a match in it outranks a match in the chapter's own words.
+      return indexEntry({ id: `h${i}`, label: "", text: chapter.keywords ? `${chapter.title}\n${chapter.keywords}` : chapter.title });
     });
     historyIndex = { items, byId };
   }
   const { byId } = historyIndex;
-  // Books come in the order of HISTORY_BOOKS, so the first match of each is its best-ranked chapter.
-  const search = (asked: string) => searchCorpus(asked, historyIndex?.items ?? [], 40, 1).flatMap((entry) => byId.get(entry.id) ?? []);
+  const search = (asked: string, coverage = 1) => searchCorpus(asked, historyIndex?.items ?? [], 200, coverage).flatMap((entry) => byId.get(entry.id) ?? []);
   const normalized = normalizeArabic(question);
   let ranked = search(question);
-  if (!ranked.length) {
-    // Chapter titles seldom carry a name of origin ("صلاح الدين الأيوبي"): look again without it.
-    const shorter = normalized.split(" ").filter((word) => !(word.length >= 6 && word.startsWith("ال") && word.endsWith("ي"))).join(" ");
-    if (shorter !== normalized) ranked = search(shorter);
-  }
-  const person = PERSON_QUESTION.test(`${understandQuestion(normalized).search} `) ? understandQuestion(normalized).search.replace(PERSON_QUESTION, "").trim() : "";
-  return pickHistoryChapters(ranked, HISTORY_CHAPTERS, person);
+  // Chapter titles seldom carry a name of origin ("صلاح الدين الأيوبي"): look without it too.
+  const shorter = normalized.split(" ").filter((word) => !isOrigin(word)).join(" ");
+  if (shorter !== normalized) ranked = [...ranked, ...search(shorter).filter((chapter) => !ranked.includes(chapter))];
+  const person = personOf(question);
+  const sure = pickHistoryChapters(ranked, HISTORY_SURE, person, 2);
+  // Among chapters holding part of the question, those holding its rarest word come first ("طارق" before "زياد").
+  const items = historyIndex.items;
+  const rarest = buildQueryTerms(question).filter((term) => term.original && term.text.length >= 3)
+    .map((term) => ({ text: term.text, found: items.reduce((n, item) => n + ((item.words ?? "").includes(` ${term.text}`) ? 1 : 0), 0) }))
+    .filter((term) => term.found > 0).sort((a, b) => a.found - b.found)[0]?.text;
+  const holdsRarest = new Set(rarest ? items.filter((item) => (item.words ?? "").includes(` ${rarest}`)).map((item) => byId.get(item.entry.id)) : []);
+  const partial = search(question, 0.5).filter((chapter) => !sure.includes(chapter));
+  const maybe = pickHistoryChapters([...partial.filter((c) => holdsRarest.has(c)), ...partial.filter((c) => !holdsRarest.has(c))], HISTORY_CANDIDATES - sure.length, person, 3);
+  return [...sure, ...maybe];
 }
 
 const VERSES_IN_ANSWER = 4;
@@ -545,7 +609,8 @@ export async function askIlluminated(question: string, language: AppLanguage = q
     ]);
     let verses = searchCorpus(trimmed, index.quran, VERSES_IN_ANSWER, 0.5);
     // A verse that speaks of the whole question leads the answer; otherwise the history books may.
-    const verseCoversAll = !chapters.length || coversEveryWord(trimmed, index.quran);
+    const verseCoversAll = coversEveryWord(trimmed, index.quran);
+    const person = personOf(trimmed);
     // A hadith is quoted only when it covers the question, not for one shared word.
     const hadith = searchCorpus(trimmed, sunan.length ? [...index.hadith, ...sunan] : index.hadith, kind === "ruling" ? 3 : 2, 0.75);
     if (!verses.length && !hadith.length && !chapters.length) {
@@ -564,10 +629,18 @@ export async function askIlluminated(question: string, language: AppLanguage = q
         const text = surah && ayah ? await loadReferenceText(book.edition, Number(surah), Number(ayah)) : "";
         return { book, verse, parts: pickExcerpts(text, trimmed, book.id === "saadi" ? 2 : 3) };
       })),
-      Promise.all(chapters.map(async (chapter): Promise<HistoryExcerpt> => {
+      Promise.all(chapters.map(async (chapter) => {
         const text = await readHistoryChapter(chapter);
-        return { book: chapter.book, chapter: chapter.title, parts: text ? pickExcerpts(text, trimmed, 3, 600) : [] };
-      })).then((list) => list.filter((h) => h.parts.length)),
+        // A chapter is quoted only when its own text speaks of everything the question asks about.
+        let score = text ? mentionsTogether(trimmed, chapter.title, text) : 0;
+        // "Who is" is answered only by a chapter that names the person in full, not one with a namesake.
+        if (score && person.includes(" ")) score = normalizeArabic(`${chapter.title} ${text}`).includes(person) ? Math.floor(score / 100) + 1 : 0;
+        return { book: chapter.book, chapter: chapter.title, parts: score ? pickExcerpts(text, trimmed, 3, 600) : [], score };
+      })).then((list) => {
+        // The chapter named after the question leads; the candidates' own order (biographies first) settles ties.
+        const answering = list.filter((h) => h.parts.length).sort((a, b) => b.score - a.score);
+        return answering.slice(0, HISTORY_CHAPTERS).map(({ book, chapter, parts }): HistoryExcerpt => ({ book, chapter, parts }));
+      }),
     ]);
     let reached = excerpts.filter((e) => e.parts.length);
     if (history.length && !verseCoversAll) {

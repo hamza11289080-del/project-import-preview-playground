@@ -3,7 +3,7 @@ import { Capacitor, CapacitorHttp } from "@capacitor/core";
 /**
  * Sira and history books the Illuminated Book quotes. The books stay online (OpenITI
  * on GitHub, pinned to a commit so byte positions never move); the app ships only each
- * chapter's title with its position (`public/data/history`, built by
+ * chapter's title, position and most telling words (`public/data/history`, built by
  * `scripts/build-history-index.py`) and reads that chapter alone with a range request.
  */
 const RAW = "https://raw.githubusercontent.com/OpenITI";
@@ -15,7 +15,8 @@ export const HISTORY_BOOKS = [
   { id: "tabari", title: "تاريخ الرسل والملوك للطبري", url: `${RAW}/0325AH/515c48147f3da852f6c2a0a8edc3f703a206a335/data/0310Tabari/0310Tabari.Tarikh/0310Tabari.Tarikh.Shamela0009783BK1-ara1.mARkdown` },
 ] as const;
 export type HistoryBook = (typeof HISTORY_BOOKS)[number];
-export type HistoryChapter = { book: HistoryBook; title: string; start: number; size: number };
+/** `keywords` are the most telling words of the chapter's own text (names, places, events). */
+export type HistoryChapter = { book: HistoryBook; title: string; start: number; size: number; keywords?: string };
 
 let chapters: Promise<HistoryChapter[]> | null = null;
 
@@ -25,8 +26,8 @@ export function loadHistoryChapters(): Promise<HistoryChapter[]> {
     try {
       const response = await fetch(`${import.meta.env.BASE_URL}data/history/${book.id}.json`);
       if (!response.ok) return [];
-      const list = (await response.json()) as { t: string[]; s: number[]; n: number[] };
-      return list.t.map((title, i) => ({ book, title, start: list.s[i] ?? 0, size: list.n[i] ?? 0 }));
+      const list = (await response.json()) as { t: string[]; s: number[]; n: number[]; k?: string[] };
+      return list.t.map((title, i) => ({ book, title, start: list.s[i] ?? 0, size: list.n[i] ?? 0, keywords: list.k?.[i] ?? "" }));
     } catch {
       return [];
     }

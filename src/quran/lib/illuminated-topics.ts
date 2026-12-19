@@ -69,7 +69,7 @@ export const TOPICS: Topic[] = [
   { ar: ["صيد"], other: ["hunting", "game"] },
   { ar: ["حجاب", "جلباب", "جلابيب", "زينه", "عوره", "لباس", "خمار"], other: ["hijab", "veil", "clothing", "dress", "awrah", "voile", "kleidung", "jilbab", "pakaian"] },
   { ar: ["تداين", "تداينتم", "رهان", "قرض", "عسره", "ميسره", "مدين", "دائن"], other: ["debt", "loan", "dette", "schulden", "hutang", "utang"] },
-  { ar: ["قصاص", "قتل", "قاتل", "ديه"], other: ["murder", "killing", "retribution", "qisas", "meurtre", "mord", "pembunuhan"] },
+  { ar: ["قصاص", "قتل", "قاتل", "ديه", "مقتل"], other: ["murder", "killing", "retribution", "qisas", "meurtre", "mord", "pembunuhan"] },
   { ar: ["زنا", "زاني", "زانيه", "فاحشه", "قذف"], other: ["adultery", "fornication", "zina", "adultère", "ehebruch"] },
   { ar: ["سرقه", "سارق", "سارقه"], other: ["theft", "stealing", "thief", "vol", "diebstahl", "pencurian"] },
   { ar: ["رضاع", "رضاعه", "يرضعن", "مرضعه", "فصال"], other: ["breastfeeding", "suckling", "nursing", "allaitement", "stillen", "menyusui"] },

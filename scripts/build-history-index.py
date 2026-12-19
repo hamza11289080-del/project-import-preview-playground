@@ -1,12 +1,13 @@
 """
 Builds the small chapter index of the history books the Illuminated Book quotes.
 The books themselves stay online (OpenITI on GitHub, pinned to a commit); the app
-ships only each chapter's title with its byte position, and reads that part alone.
+ships only each chapter's title, its byte position and its most telling words (names,
+places, events found in its text), and reads that part alone.
 
 Usage: python3 scripts/build-history-index.py <folder with the downloaded books>
 The folder holds <id>.txt for every id in src/quran/lib/history-books.ts.
 """
-import json, re, sys, collections
+import json, math, re, sys, collections
 
 SRC = sys.argv[1]
 OUT = "public/data/history"
@@ -22,6 +23,46 @@ def clean(title: str) -> str:
     title = re.sub(r"الوفاة\s*[\d\s\-]*ه?", "", title)
     return re.sub(r"\s+", " ", title).strip(" -،.:")
 
+MARKS = re.compile("[\u064B-\u065F\u0670\u06D6-\u06ED\u0640\uFEFF]")
+OTHER = re.compile("[^\u0621-\u064A\\s]")
+
+def normalize(text: str) -> str:
+    """Same as normalizeArabic in ask-illuminated.ts (digits dropped)."""
+    text = MARKS.sub("", text)
+    text = re.sub("[أإآٱ]", "ا", text).replace("ة", "ه")
+    text = re.sub("[ىئ]", "ي", text).replace("ؤ", "و")
+    return re.sub(r"\s+", " ", OTHER.sub(" ", text)).strip()
+
+def stem(t: str) -> str:
+    """Same as stem in ask-illuminated.ts."""
+    if len(t) >= 5 and t[0] in "وف": t = t[1:]
+    if len(t) >= 5 and re.match("بال|كال|فال|لل", t): t = t[2 if t.startswith("لل") else 3:]
+    elif len(t) >= 4 and t.startswith("ال"): t = t[2:]
+    elif len(t) >= 5 and t[0] in "بلك": t = t[1:]
+    if len(t) >= 5: t = re.sub("(ون|ين|ات|ها|هم|كم|نا|وا)$", "", t)
+    return t
+
+def body_words(raw: bytes):
+    """Stem -> (count, commonest written form) for the part of a chapter the app reads."""
+    text = raw.decode("utf-8", "ignore")
+    text = "\n".join(l for l in text.split("\n") if not l.startswith("###"))
+    counts, forms, names = collections.Counter(), {}, collections.Counter()
+    tokens = normalize(text).split(" ")
+    # People are asked about by name: "طارق بن زياد" keeps both words, "أبو لؤلؤة" keeps the second.
+    for i, word in enumerate(tokens[1:-1], 1):
+        if word in ("بن", "ابن") and len(tokens[i - 1]) >= 3 and len(tokens[i + 1]) >= 3 and tokens[i - 1] not in ("عبد", "ابو", "ابي"):
+            names[(tokens[i - 1], "" if tokens[i + 1] in ("عبد", "ابي", "ابو") else tokens[i + 1])] += 1
+        elif word in ("ابو", "ابي", "ابا") and len(tokens[i + 1]) >= 4:
+            names[(tokens[i + 1], "")] += 1
+    for word in tokens:
+        if len(word) < 3: continue
+        base = stem(word)
+        if len(base) < 3: continue
+        counts[base] += 1
+        forms.setdefault(base, collections.Counter())[word] += 1
+    return counts, forms, names
+
+kept = {}  # book -> list of [title, start, size, counts, forms]
 for book, (min_chapter, min_bio) in BOOKS.items():
     data = open(f"{SRC}/{book}.txt", "rb").read()
     heads = []  # (level, title, heading start, body start)
@@ -47,16 +88,43 @@ for book, (min_chapter, min_bio) in BOOKS.items():
             heads.append((level, title, pos, pos + len(line) + 1, bio))
         pos += len(line) + 1
     seen = collections.Counter(t for _, t, *_ in heads)
-    titles, starts, sizes = [], [], []
-    for n, (level, title, at, body, bio) in enumerate(heads):
+    chapters = []
+    for n, (level, title, at, start, bio) in enumerate(heads):
         end = len(data)
         for later in heads[n + 1:]:
             if later[0] <= level:
                 end = later[2]
                 break
-        size = end - body
+        size = end - start
         if len(title) < 4 or len(title) > 90 or seen[title] > 3 or size < (min_bio if bio else min_chapter):
             continue
-        titles.append(title); starts.append(body); sizes.append(min(size, CAP))
-    json.dump({"t": titles, "s": starts, "n": sizes}, open(f"{OUT}/{book}.json", "w"), ensure_ascii=False, separators=(",", ":"))
-    print(book, len(heads), "->", len(titles))
+        size = min(size, CAP)
+        chapters.append([title, start, size, *body_words(data[start:start + size])])
+    kept[book] = chapters
+    print(book, len(heads), "->", len(chapters))
+
+# Words found in few chapters tell a chapter apart; words found everywhere do not.
+total = sum(len(c) for c in kept.values())
+spread = collections.Counter()
+for chapters in kept.values():
+    for _, _, _, counts, _, _ in chapters: spread.update(counts.keys())
+for book, chapters in kept.items():
+    words = []
+    for title, start, size, counts, forms, names in chapters:
+        in_title = {stem(w) for w in normalize(title).split(" ")}
+        wanted = 4 if size < 3000 else 6 if size < 10000 else 9
+        once = size < 2000  # in a long chapter a word said once is a passing mention
+        ranked = sorted(
+            ((n * math.log(total / spread[base]), base) for base, n in counts.items()
+             # A word found in under four chapters is mostly a misprint or a word nobody asks with.
+             if base not in in_title and 4 <= spread[base] <= total * 0.04 and (once or n >= 2)),
+            reverse=True)
+        chosen = [forms[base].most_common(1)[0][0] for _, base in ranked[:wanted]]
+        # The people the chapter names most, each said at least twice in a long chapter.
+        for (first, second), n in names.most_common(4):
+            if n < (1 if once else 2): break
+            for word in (first, second):
+                if word and word not in chosen and stem(word) not in in_title: chosen.append(word)
+        words.append(" ".join(chosen))
+    json.dump({"t": [c[0] for c in chapters], "s": [c[1] for c in chapters], "n": [c[2] for c in chapters], "k": words},
+              open(f"{OUT}/{book}.json", "w"), ensure_ascii=False, separators=(",", ":"))

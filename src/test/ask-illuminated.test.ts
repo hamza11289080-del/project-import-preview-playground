@@ -177,4 +177,17 @@ describe("Illuminated Book history books", () => {
     expect(coversEveryWord("من هو عمر بن الخطاب؟", verses)).toBe(false);
     expect(coversEveryWord("من هم آل عمران؟", verses)).toBe(true);
   });
+
+  it("quotes a chapter only when its own text speaks of the whole question", async () => {
+    const { mentionsTogether } = await import("@/quran/lib/ask-illuminated");
+    const filler = Array.from({ length: 60 }, () => "وسار الجيش").join(" ");
+    const city = `ومنع أهل لؤلؤة رئيسهم من الصعود إليها ${filler} وخرج المجوس في البحر`;
+    const death = "فطعنه أبو لؤلؤة المجوسي غلام المغيرة فقتله";
+    expect(mentionsTogether("من هو أبو لؤلؤة المجوسي", "ثم دخلت سنة خمس وأربعين ومائتين", city)).toBe(0);
+    expect(mentionsTogether("من هو أبو لؤلؤة المجوسي", "وفاة عمر بن الخطاب", death)).toBeGreaterThan(0);
+    expect(mentionsTogether("من قتل عمر بن الخطاب", "وفاة عمر بن الخطاب", death)).toBeGreaterThan(0);
+    expect(mentionsTogether("من قتل عمر بن الخطاب", "إسلام عمر بن الخطاب", "وأسلم عمر وصلى عند الكعبة")).toBe(0);
+    const picked = (await import("@/quran/lib/ask-illuminated")).pickHistoryChapters(["أ", "ب", "ج"].map((title) => ({ book: { id: "kamil", title: "", url: "" } as never, title, start: 0, size: 1 })), 6, "", 2);
+    expect(picked.map((c) => c.title)).toEqual(["أ", "ب"]);
+  });
 });
