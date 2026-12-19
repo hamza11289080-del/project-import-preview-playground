@@ -82,3 +82,67 @@ describe("Illuminated Book answer written from references", () => {
     expect(answer).toContain("### خلاصة الجواب");
   });
 });
+
+import { understandQuestion } from "@/quran/lib/illuminated-question";
+import { booksFor, readSunan } from "@/quran/lib/ask-illuminated";
+
+describe("Illuminated Book question understanding", () => {
+  const kindOf = (question: string) => understandQuestion(normalizeArabic(question)).kind;
+
+  it("recognizes what kind of answer is wanted", () => {
+    expect(kindOf("ما حكم الربا؟")).toBe("ruling");
+    expect(kindOf("هل يجوز الجمع بين الصلاتين؟")).toBe("ruling");
+    expect(kindOf("قصة موسى مع فرعون")).toBe("story");
+    expect(kindOf("ما فضل الصبر؟")).toBe("virtue");
+    expect(kindOf("كيف أتوب؟")).toBe("how");
+    expect(kindOf("ما معنى التقوى؟")).toBe("meaning");
+    expect(kindOf("الصبر")).toBe("general");
+  });
+
+  it("understands everyday dialect words", () => {
+    expect(kindOf("ليش نصوم؟")).toBe("why");
+    expect(kindOf("ينفع أصلي وأنا مسافر؟")).toBe("ruling");
+    const index = [
+      { id: "q4:23", label: "سورة النساء، الآية 23", text: "وأحل لكم ما وراء ذلكم\nالتفسير الميسر: أحكام النكاح والزواج" },
+      { id: "q1:1", label: "سورة الفاتحة، الآية 1", text: "بسم الله الرحمن الرحيم\nالتفسير الميسر: أبتدئ باسم الله" },
+    ].map(indexEntry);
+    expect(searchCorpus("عايز اتجوز", index)[0]?.id).toBe("q4:23");
+  });
+
+  it("opens the fiqh book first for a ruling and the history books first for a story", () => {
+    expect(booksFor("ruling")[0]?.id).toBe("qurtubi");
+    expect(booksFor("story").map((book) => book.id).slice(0, 2)).toEqual(["ibnkathir", "tabari"]);
+  });
+
+  it("fits the opening to the question and names the sources used", () => {
+    const verse = { id: "q2:275", label: "سورة البقرة، الآية 275 — التفسير الميسر", text: "وأحل الله البيع وحرم الربا\nالتفسير الميسر: أحل الله البيع وحرم الربا." };
+    const ruling = composeAnswer("ما حكم الربا؟", [verse], [], []);
+    expect(ruling).toContain("سؤال عن حكم شرعي");
+    expect(ruling).toContain("جُمع هذا الجواب بنصّه من: القرآن الكريم، التفسير الميسر.");
+    expect(ruling).toContain("فاعرض مسألتك بعينها على أهل العلم");
+    expect(composeAnswer("ما فضل البيع؟", [verse], [], [])).not.toContain("أهل العلم");
+  });
+
+  it("lifts the key sentence of a long book excerpt into the highlights", () => {
+    const verse = { id: "q2:275", label: "سورة البقرة، الآية 275", text: "وأحل الله البيع وحرم الربا\nالتفسير الميسر: حرم الربا." };
+    const filler = "ذكر المفسر هنا وجوه القراءات وأسماء الرواة واختلاف أهل اللغة في الاشتقاق وما قاله النحاة في إعراب الآية وما نقله عن شيوخه من الأسانيد الطويلة التي لا تتعلق بالمسألة المسؤول عنها هنا بوجه من الوجوه. ".repeat(3);
+    const answer = composeAnswer("ما حكم الربا؟", [verse], [{ book: REFERENCE_BOOKS[1], verse, parts: [`${filler}الربا محرم بالإجماع وهو من الكبائر.`] }], []);
+    const highlights = answer.slice(answer.indexOf("### أبرز ما قاله أهل العلم"), answer.indexOf("### الأحكام الفقهية"));
+    expect(highlights).toContain("الربا محرم بالإجماع وهو من الكبائر.");
+    expect(highlights).not.toContain("وجوه القراءات");
+  });
+});
+
+describe("Illuminated Book online hadith collections", () => {
+  it("keeps only hadiths graded sahih or hasan", () => {
+    const data = { hadiths: [
+      { hadithnumber: 1, text: "حديث صحيح", grades: [{ name: "Al-Albani", grade: "Sahih" }] },
+      { hadithnumber: 2, text: "حديث ضعيف", grades: [{ name: "Al-Albani", grade: "Daif" }] },
+      { hadithnumber: 3, text: "حديث بلا حكم", grades: [] },
+      { hadithnumber: 4, text: "حديث حسن", grades: [{ name: "Zubair Ali Zai", grade: "Daif" }, { name: "Al-Albani", grade: "Hasan" }] },
+    ] };
+    const kept = readSunan(data, { id: "abudawud", title: "سنن أبي داود" });
+    expect(kept.map((h) => h.id)).toEqual(["abudawud:1", "abudawud:4"]);
+    expect(kept[0]?.label).toBe("سنن أبي داود، الحديث 1 (حكم الألباني: صحيح)");
+  });
+});

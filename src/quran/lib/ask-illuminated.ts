@@ -2,6 +2,7 @@ import { questionLanguage, type AppLanguage } from "./language";
 import { readHadithList } from "./hadith-list";
 import { localizeReference } from "./localized-content";
 import { TOPICS } from "./illuminated-topics";
+import { understandQuestion, type QuestionKind } from "./illuminated-question";
 export type CorpusEntry = { id: string; label: string; text: string };
 
 export type IlluminatedAnswer =
@@ -14,6 +15,9 @@ const STOP_WORDS = new Set([
   "الذين", "مع", "كان", "يكون", "تكون", "قد", "لقد", "لا", "لم", "لن", "بل", "كل",
   "بين", "عند", "بعد", "قبل", "حول", "معنى", "معني", "تفسير", "حكم", "ماهو", "ماهي", "اريد",
   "الله", "لله", "فضل", "كيفيه", "طريقه", "احكام", "انواع", "اقسام", "تعريف", "مفهوم", "شروط", "قصه", "ايه", "ايات", "سوره", "ماذا", "قال", "يقول", "ورد", "جاء", "القران", "اذكر", "اشرح",
+  "علي", "متي", "ليس", "يجوز", "تجوز", "جائز", "يجب", "اعرف", "اخبرني", "حدثني", "عرفني", "يوجد", "هناك", "موضوع", "بخصوص", "نبذه", "معلومات",
+  "صلي", "عليه", "وسلم", "رضي", "عنه", "عنها", "عنهما", "عنهم", "سبحانه", "تعالي", "حدث", "فعل", "اسلام", "دين", "شرع", "شرعي",
+  "انا", "وانا", "انت", "نحن", "اني", "لي", "لو", "اذا", "حين", "عندما", "وقت", "اثناء", "خلال", "حال", "كانت", "كانوا", "يكن", "ابو", "ابا", "بن", "ابن", "بنت", "غزوه", "معركه", "سيره", "تاريخ",
 ]);
 
 export type IndexedEntry = { entry: CorpusEntry; norm: string; words?: string; verseWords?: string; skeleton?: string };
@@ -79,11 +83,12 @@ export function buildQueryTerms(question: string): QueryTerm[] {
   const addWithTopics = (base: string, weight: number) => {
     add(base, weight, true);
     for (const topic of TOPICS) {
-      const related = topic.ar.some((word) => word === base || (base.length >= 3 && word.length >= 3 && (word.startsWith(base) || base.startsWith(word))));
+      // A final "ه" makes another word (عمر / عمره، صدق / صدقه), so those two are not the same topic.
+      const related = topic.ar.some((word) => word === base || (base.length >= 3 && word.length >= 3 && word !== `${base}ه` && base !== `${word}ه` && (word.startsWith(base) || base.startsWith(word))));
       if (related) for (const word of topic.ar) if (word !== base) add(word, 0.5, false);
     }
   };
-  const tokens = normalizeArabic(question).split(" ").filter((w) => w.length >= 2 && !STOP_WORDS.has(w));
+  const tokens = understandQuestion(normalizeArabic(question)).search.split(" ").filter((w) => w.length >= 2 && !STOP_WORDS.has(w));
   for (const token of tokens) {
     const base = stem(token);
     if (base.length < 2 || STOP_WORDS.has(base)) continue;
@@ -192,6 +197,7 @@ export const REFERENCE_BOOKS = [
   { id: "saadi", edition: "ar-tafseer-al-saddi", title: "تفسير السعدي", heading: "الشرح" },
   { id: "qurtubi", edition: "ar-tafseer-al-qurtubi", title: "الجامع لأحكام القرآن للقرطبي", heading: "الأحكام الفقهية" },
   { id: "ibnkathir", edition: "ar-tafsir-ibn-kathir", title: "تفسير ابن كثير", heading: "الروايات والسيرة والتاريخ" },
+  { id: "tabari", edition: "ar-tafsir-al-tabari", title: "جامع البيان للطبري", heading: "الآثار والأخبار" },
 ] as const;
 const TAFSIR_MIRRORS = [
   "https://cdn.jsdelivr.net/gh/spa5k/tafsir_api@main/tafsir",
@@ -229,14 +235,14 @@ const EXCERPT_CHUNK = 420;
  * Picks from a long reference text the parts that speak about the question, in their
  * original order. Falls back to the opening of the text when no part matches.
  */
-export function pickExcerpts(text: string, question: string, maxParts = 2): string[] {
+export function pickExcerpts(text: string, question: string, maxParts = 2, chunkSize = EXCERPT_CHUNK): string[] {
   const clean = text.replace(/\[\[[\s\S]*?\]\]/g, "").replace(/[ \t]+/g, " ").trim();
   if (!clean) return [];
   const chunks: string[] = [];
   for (const paragraph of clean.split(/\n+/)) {
     let current = "";
     for (const sentence of paragraph.match(/[^.؟!]+[.؟!]*\s*/g) ?? [paragraph]) {
-      if (current && current.length + sentence.length > EXCERPT_CHUNK) {
+      if (current && current.length + sentence.length > chunkSize) {
         chunks.push(current.trim());
         current = "";
       }
@@ -253,45 +259,104 @@ export function pickExcerpts(text: string, question: string, maxParts = 2): stri
   });
   const best = scored.filter((c) => c.score > 0).sort((x, y) => y.score - x.score).slice(0, maxParts).sort((x, y) => x.position - y.position);
   const chosen = best.length ? best : scored.slice(0, 1);
-  return chosen.map(({ chunk }) => (chunk.length > EXCERPT_CHUNK * 1.6 ? `${chunk.slice(0, Math.round(EXCERPT_CHUNK * 1.6)).trim()}…` : chunk));
+  return chosen.map(({ chunk }) => (chunk.length > chunkSize * 1.6 ? `${chunk.slice(0, Math.round(chunkSize * 1.6)).trim()}…` : chunk));
 }
 
 const shortLabel = (label: string) => label.split(" — ")[0] ?? label;
-const verseOf = (entry: CorpusEntry) => (entry.text.split("\n")[0] ?? "").trim();
+const BASMALA = "بسم الله الرحمن الرحيم";
+/** The verse itself; the basmala that opens a surah is not part of its first verse (except al-Fatiha). */
+const verseOf = (entry: CorpusEntry) => {
+  const verse = (entry.text.split("\n")[0] ?? "").replace(/\uFEFF/g, "").trim();
+  const words = verse.split(" ");
+  return entry.id !== "q1:1" && words.length > 4 && normalizeArabic(words.slice(0, 4).join(" ")) === BASMALA ? words.slice(4).join(" ") : verse;
+};
 const explanationOf = (entry: CorpusEntry) => entry.text.split("\n").slice(1).join("\n").replace(/^\s*التفسير الميسر:\s*/, "").trim();
 
 export type BookExcerpt = { book: (typeof REFERENCE_BOOKS)[number]; verse: CorpusEntry; parts: string[] };
+type BookId = (typeof REFERENCE_BOOKS)[number]["id"];
+
+/** Which books are opened for each kind of question, most relevant first. */
+const BOOKS_FOR: Record<QuestionKind, BookId[]> = {
+  ruling: ["qurtubi", "saadi", "ibnkathir"],
+  story: ["ibnkathir", "tabari", "saadi"],
+  virtue: ["saadi", "ibnkathir", "qurtubi"],
+  how: ["qurtubi", "saadi", "ibnkathir"],
+  why: ["saadi", "ibnkathir", "qurtubi"],
+  meaning: ["saadi", "ibnkathir", "tabari"],
+  general: ["saadi", "ibnkathir", "qurtubi"],
+};
+export function booksFor(kind: QuestionKind) {
+  const order = BOOKS_FOR[kind];
+  return order.flatMap((id) => REFERENCE_BOOKS.filter((book) => book.id === id));
+}
+
+/** Opening sentence of the answer for each kind of question; the verse reference follows it. */
+const OPENING: Record<QuestionKind, (asked: string) => string> = {
+  ruling: (q) => `سألتَ عن «${q}»، وهو سؤال عن حكم شرعي، وأصل الجواب فيه قول الله تعالى في`,
+  story: (q) => `سألتَ عن «${q}»، وقد جاء خبر ذلك في كتاب الله، ومنه قوله تعالى في`,
+  virtue: (q) => `سألتَ عن «${q}»، وفي بيان الفضل والأجر يقول الله تعالى في`,
+  how: (q) => `سألتَ عن «${q}»، وأقرب ما يبيّن الكيفية قول الله تعالى في`,
+  why: (q) => `سألتَ عن «${q}»، ومما يبيّن الحكمة والسبب قول الله تعالى في`,
+  meaning: (q) => `سألتَ عن «${q}»، وأقرب ما يوضّح المعنى قول الله تعالى في`,
+  general: (q) => `أقرب ما ورد في سؤالك «${q}» هو قول الله تعالى في`,
+};
+/** A book's excerpt longer than this gets its key sentence lifted into the highlights. */
+const HIGHLIGHT_FROM = 300;
 
 /**
- * Writes the answer from the references: a short summary, the verses, what each book says
- * about the question, then hadith. Every statement is quoted from a named reference.
+ * Writes the answer from the references: an opening fitted to the kind of question, the
+ * key sentence of each book, the verses, what each book says, hadith, then the sources.
+ * Every statement is quoted from a named reference.
  */
-export function composeAnswer(question: string, verses: CorpusEntry[], excerpts: BookExcerpt[], hadith: CorpusEntry[]): string {
+export function composeAnswer(question: string, verses: CorpusEntry[], excerpts: BookExcerpt[], hadith: CorpusEntry[], kind: QuestionKind = understandQuestion(normalizeArabic(question)).kind): string {
   const parts: string[] = [];
+  const asked = question.replace(/[؟?]+\s*$/, "").trim();
+  const books = [...booksFor(kind), ...REFERENCE_BOOKS.filter((book) => !BOOKS_FOR[kind].includes(book.id))];
   const lead = verses[0];
   if (lead) {
     const summary = pickExcerpts(explanationOf(lead), question, 2).join(" ");
     parts.push("### خلاصة الجواب");
-    parts.push(`أقرب ما ورد في سؤالك «${question.replace(/[؟?]+\s*$/, "").trim()}» هو قول الله تعالى في ${shortLabel(lead.label)}: ﴿${verseOf(lead)}﴾.`);
+    parts.push(`${OPENING[kind](asked)} ${shortLabel(lead.label)}: ﴿${verseOf(lead)}﴾.`);
     if (summary) parts.push(`ومعناه كما في التفسير الميسر: ${summary}`);
   } else if (hadith[0]) {
     parts.push("### خلاصة الجواب");
-    parts.push(`أقرب ما ورد في سؤالك هو ما جاء في ${shortLabel(hadith[0].label)}، ونصه في قسم الأحاديث أدناه.`);
+    parts.push(`أقرب ما ورد في سؤالك «${asked}» هو ما جاء في ${shortLabel(hadith[0].label)}، ونصه في قسم الأحاديث أدناه.`);
+  }
+  const highlights: string[] = [];
+  for (const book of books) {
+    const long = excerpts.find((e) => e.book.id === book.id && e.parts.join(" ").length > HIGHLIGHT_FROM);
+    const sentence = long ? pickExcerpts(long.parts.join("\n"), question, 1, 200)[0] : undefined;
+    if (sentence) highlights.push(`- ${sentence} *(${book.title})*`);
+  }
+  if (highlights.length) {
+    parts.push("### أبرز ما قاله أهل العلم");
+    parts.push(highlights.join("\n"));
   }
   if (verses.length > 1) {
     parts.push("### آيات أخرى في الموضوع");
     parts.push(verses.slice(1).map((m) => `- ﴿${verseOf(m)}﴾ — ${shortLabel(m.label)}\n\n  ${pickExcerpts(explanationOf(m), question, 1).join(" ")}`).join("\n"));
   }
-  for (const book of REFERENCE_BOOKS) {
+  const used: string[] = verses.length ? ["القرآن الكريم", "التفسير الميسر"] : [];
+  for (const book of books) {
     const fromBook = excerpts.filter((e) => e.book.id === book.id && e.parts.length);
     if (!fromBook.length) continue;
+    used.push(book.title);
     parts.push(`### ${book.heading} — ${book.title}`);
     for (const e of fromBook) parts.push(`**عند ${shortLabel(e.verse.label)}:** ${e.parts.join(" … ")}`);
   }
   if (hadith.length) {
     parts.push("### من الأحاديث");
-    for (const m of hadith) parts.push(`**${shortLabel(m.label)}:** ${m.text.trim().length > 900 ? `${m.text.trim().slice(0, 900)}…` : m.text.trim()}`);
+    for (const m of hadith) {
+      parts.push(`**${shortLabel(m.label)}:** ${m.text.trim().length > 900 ? `${m.text.trim().slice(0, 900)}…` : m.text.trim()}`);
+      const source = (shortLabel(m.label).split("،")[0] ?? "").trim();
+      if (source && !used.includes(source)) used.push(source);
+    }
   }
+  if (used.length) {
+    parts.push("### المصادر");
+    parts.push(`جُمع هذا الجواب بنصّه من: ${used.join("، ")}.`);
+  }
+  if (kind === "ruling") parts.push("> تنبيه: هذه نصوص المراجع كما وردت، والحكم قد يختلف باختلاف حال السائل؛ فاعرض مسألتك بعينها على أهل العلم.");
   return parts.join("\n\n");
 }
 
@@ -322,6 +387,68 @@ async function loadIndex(): Promise<{ quran: IndexedEntry[]; hadith: IndexedEntr
   return { quran: cachedIndex.filter((item) => item.entry.id.startsWith("q")), hadith: cachedHadith };
 }
 
+/** Fiqh hadith collections read online once, then kept on the phone. Only hadiths graded sound are used. */
+const SUNAN_BOOKS = [
+  { file: "ara-abudawud", id: "abudawud", title: "سنن أبي داود" },
+  { file: "ara-tirmidhi", id: "tirmidhi", title: "جامع الترمذي" },
+];
+const SUNAN_MIRRORS = [
+  "https://cdn.jsdelivr.net/gh/fawazahmed0/hadith-api@1/editions",
+  "https://fastly.jsdelivr.net/gh/fawazahmed0/hadith-api@1/editions",
+];
+const SUNAN_CACHE = "illuminated-sunan-v1";
+const GRADES: Record<string, string> = { Sahih: "صحيح", Hasan: "حسن", "Hasan Sahih": "حسن صحيح" };
+
+/** Keeps the hadiths Al-Albani graded sahih or hasan, each labelled with its book and grade. */
+export function readSunan(data: unknown, book: { id: string; title: string }): CorpusEntry[] {
+  const list = (data as { hadiths?: unknown[] } | null)?.hadiths ?? [];
+  const kept: CorpusEntry[] = [];
+  for (const row of list) {
+    const hadith = row as { hadithnumber?: number; text?: string; grades?: { name?: string; grade?: string }[] };
+    const grade = GRADES[hadith.grades?.find((g) => g.name?.includes("Albani"))?.grade?.trim() ?? ""];
+    const text = hadith.text?.trim() ?? "";
+    if (!grade || !text || !hadith.hadithnumber) continue;
+    kept.push({ id: `${book.id}:${hadith.hadithnumber}`, label: `${book.title}، الحديث ${hadith.hadithnumber} (حكم الألباني: ${grade})`, text });
+  }
+  return kept;
+}
+
+async function loadSunanBook(book: (typeof SUNAN_BOOKS)[number]): Promise<CorpusEntry[]> {
+  const store = typeof caches === "undefined" ? null : await caches.open(SUNAN_CACHE).catch(() => null);
+  const key = `/illuminated-sunan/${book.id}.json`;
+  const saved = await store?.match(key).catch(() => undefined);
+  if (saved) return (await saved.json()) as CorpusEntry[];
+  for (const base of SUNAN_MIRRORS) {
+    try {
+      const response = await fetch(`${base}/${book.file}.min.json`);
+      if (!response.ok) continue;
+      const entries = readSunan(await response.json(), book);
+      if (!entries.length) continue;
+      // Saving is best-effort and never blocks the answer.
+      void store?.put(key, new Response(JSON.stringify(entries), { headers: { "content-type": "application/json" } })).catch(() => undefined);
+      return entries;
+    } catch {
+      /* try the next address */
+    }
+  }
+  return [];
+}
+
+let sunanReady: IndexedEntry[] = [];
+let sunanLoading: Promise<void> | null = null;
+const SUNAN_WAIT_MS = 8000;
+
+/** The online collections if they arrive in time; a slow download finishes in the background for the next question. */
+async function sunanIndex(): Promise<IndexedEntry[]> {
+  if (sunanReady.length) return sunanReady;
+  if (typeof navigator !== "undefined" && navigator.onLine === false && typeof caches === "undefined") return [];
+  sunanLoading ??= Promise.all(SUNAN_BOOKS.map((book) => loadSunanBook(book).catch(() => [])))
+    .then((books) => { sunanReady = books.flat().map(indexEntry); })
+    .finally(() => { sunanLoading = null; });
+  await Promise.race([sunanLoading, new Promise((resolve) => setTimeout(resolve, SUNAN_WAIT_MS))]);
+  return sunanReady;
+}
+
 const VERSES_IN_ANSWER = 4;
 /** Verses whose books are opened online; the rest are answered from the app's own tafsir. */
 const VERSES_WITH_BOOKS = 2;
@@ -332,10 +459,11 @@ export async function askIlluminated(question: string, language: AppLanguage = q
     return { ok: false, error: "اكتب سؤالًا من ثلاثة أحرف على الأقل." };
   }
   try {
-    const index = await loadIndex();
+    const [index, sunan] = await Promise.all([loadIndex(), language === "ar" ? sunanIndex().catch(() => []) : []]);
+    const { kind } = understandQuestion(normalizeArabic(trimmed));
     const verses = searchCorpus(trimmed, index.quran, VERSES_IN_ANSWER, 0.5);
     // A hadith is quoted only when it covers the question, not for one shared word.
-    const hadith = searchCorpus(trimmed, index.hadith, 2, 0.75);
+    const hadith = searchCorpus(trimmed, sunan.length ? [...index.hadith, ...sunan] : index.hadith, kind === "ruling" ? 3 : 2, 0.75);
     if (!verses.length && !hadith.length) {
       return { ok: false, error: "لم أجد نصًا مطابقًا في القرآن والتفسير الموثق. جرّب إعادة صياغة السؤال بكلمات أوضح." };
     }
@@ -345,7 +473,7 @@ export async function askIlluminated(question: string, language: AppLanguage = q
       const answer = `Here are the closest reference texts from the Quran and tafsir:\n\n${localized.map((m) => `### ${m.label}\n${m.text.trim()}`).join("\n\n---\n\n")}`;
       return { ok: true, answer, references: matches };
     }
-    const wanted = verses.slice(0, VERSES_WITH_BOOKS).flatMap((verse) => REFERENCE_BOOKS.map((book) => ({ book, verse })));
+    const wanted = verses.slice(0, VERSES_WITH_BOOKS).flatMap((verse) => booksFor(kind).map((book) => ({ book, verse })));
     const excerpts: BookExcerpt[] = await Promise.all(wanted.map(async ({ book, verse }) => {
       const [, surah, ayah] = /^q(\d+):(\d+)$/.exec(verse.id) ?? [];
       const text = surah && ayah ? await loadReferenceText(book.edition, Number(surah), Number(ayah)) : "";
@@ -357,7 +485,7 @@ export async function askIlluminated(question: string, language: AppLanguage = q
       ...reached.map((e) => ({ id: `${e.book.id}:${e.verse.id.slice(1)}`, label: `${e.book.title} — ${shortLabel(e.verse.label)}`, text: e.parts.join("\n\n…\n\n") })),
       ...hadith,
     ];
-    return { ok: true, answer: composeAnswer(trimmed, verses, reached, hadith), references, ...(verses.length && !reached.length ? { offline: true } : {}) };
+    return { ok: true, answer: composeAnswer(trimmed, verses, reached, hadith, kind), references, ...(verses.length && !reached.length ? { offline: true } : {}) };
   } catch {
     return { ok: false, error: "تعذر البحث في النصوص الموثقة داخل التطبيق. حاول مرة أخرى." };
   }
