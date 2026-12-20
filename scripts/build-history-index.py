@@ -2,7 +2,9 @@
 Builds the small chapter index of the history books the Illuminated Book quotes.
 The books themselves stay online (OpenITI on GitHub, pinned to a commit); the app
 ships only each chapter's title, its byte position and its most telling words (names,
-places, events found in its text), and reads that part alone.
+places, events found in its text), and reads that part alone. A second list
+(`words.json`) tells, for every uncommon word of the books, which 4 KB blocks hold it,
+so a name mentioned in passing inside a chapter is still found and read in place.
 
 Usage: python3 scripts/build-history-index.py <folder with the downloaded books>
 The folder holds <id>.txt for every id in src/quran/lib/history-books.ts.
@@ -62,6 +64,9 @@ def body_words(raw: bytes):
         forms.setdefault(base, collections.Counter())[word] += 1
     return counts, forms, names
 
+BLOCK = 4096              # bytes of a book one entry of the word list points at
+MIN_BLOCKS, MAX_BLOCKS = 2, 60  # a word in one block is mostly a misprint; one in many is found through the chapters
+real = {}  # book -> true size of each kept chapter, beyond the part the app reads
 kept = {}  # book -> list of [title, start, size, counts, forms]
 for book, (min_chapter, min_bio) in BOOKS.items():
     data = open(f"{SRC}/{book}.txt", "rb").read()
@@ -98,6 +103,7 @@ for book, (min_chapter, min_bio) in BOOKS.items():
         size = end - start
         if len(title) < 4 or len(title) > 90 or seen[title] > 3 or size < (min_bio if bio else min_chapter):
             continue
+        real.setdefault(book, []).append(size)
         size = min(size, CAP)
         chapters.append([title, start, size, *body_words(data[start:start + size])])
     kept[book] = chapters
@@ -126,5 +132,52 @@ for book, chapters in kept.items():
             for word in (first, second):
                 if word and word not in chosen and stem(word) not in in_title: chosen.append(word)
         words.append(" ".join(chosen))
-    json.dump({"t": [c[0] for c in chapters], "s": [c[1] for c in chapters], "n": [c[2] for c in chapters], "k": words},
+    json.dump({"t": [c[0] for c in chapters], "s": [c[1] for c in chapters], "n": [c[2] for c in chapters], "k": words, "e": real.get(book, [])},
               open(f"{OUT}/{book}.json", "w"), ensure_ascii=False, separators=(",", ":"))
+
+# Every uncommon word -> the blocks of the books that hold it.
+DIGITS = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+def pack(n: int) -> str:
+    out = ""
+    while True:
+        out = DIGITS[n % 62] + out
+        n //= 62
+        if not n: return out
+
+import array
+KUNYA = re.compile("^[ولبف]?(ابو|ابي|ابا)$")
+DENSE_UP_TO, DENSE_KEPT = 800, 20  # a commoner word keeps only the blocks that dwell on it
+holders, first, sizes = collections.defaultdict(lambda: array.array("I")), 0, []
+for book in BOOKS:
+    data = open(f"{SRC}/{book}.txt", "rb").read()
+    blocks = (len(data) + BLOCK - 1) // BLOCK
+    for i in range(blocks):
+        # A few bytes more, so a word cut by the block's end is still whole.
+        tokens = normalize(data[i * BLOCK:(i + 1) * BLOCK + 40].decode("utf-8", "ignore")).split(" ")
+        for n, word in enumerate(tokens):
+            base = stem(word) if len(word) >= 3 else ""
+            if len(base) >= 3: holders[base].append(first + i)
+            # A kunya is one name: "أبو لؤلؤة" is listed whole, apart from every other "لؤلؤة".
+            if KUNYA.match(word) and n + 1 < len(tokens) and len(tokens[n + 1]) >= 3:
+                holders["ابو_" + stem(tokens[n + 1])].append(first + i)
+    sizes.append([book, blocks])
+    first += blocks
+listed, places = [], {}
+for word, seen in holders.items():
+    counts = collections.Counter(seen)
+    if MIN_BLOCKS <= len(counts) <= MAX_BLOCKS:
+        places[word] = sorted(counts)
+    elif MAX_BLOCKS < len(counts) <= DENSE_UP_TO:
+        dense = [block for block, n in counts.most_common(DENSE_KEPT) if n >= 2]
+        if dense: places[word] = sorted(dense)
+listed = sorted(places)
+packed = []
+for word in listed:
+    before, steps = 0, []
+    for block in places[word]:
+        steps.append(pack(block - before))
+        before = block
+    packed.append(".".join(steps))
+json.dump({"b": BLOCK, "books": sizes, "w": " ".join(listed), "p": " ".join(packed)},
+          open(f"{OUT}/words.json", "w"), ensure_ascii=False, separators=(",", ":"))
+print("words", len(listed), "blocks", first)

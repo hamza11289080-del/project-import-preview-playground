@@ -3,7 +3,7 @@ import { readHadithList } from "./hadith-list";
 import { localizeReference } from "./localized-content";
 import { TOPICS } from "./illuminated-topics";
 import { understandQuestion, type QuestionKind } from "./illuminated-question";
-import { loadHistoryChapters, readHistoryChapter, type HistoryBook, type HistoryChapter } from "./history-books";
+import { findHistoryPassages, loadHistoryChapters, readHistoryChapter, type HistoryBook, type HistoryChapter } from "./history-books";
 export type CorpusEntry = { id: string; label: string; text: string };
 
 export type IlluminatedAnswer =
@@ -401,7 +401,7 @@ export function composeAnswer(question: string, verses: CorpusEntry[], excerpts:
   if (history.length) {
     parts.push("### من كتب السيرة والتاريخ");
     for (const h of history) {
-      parts.push(`**${h.book.title} — باب «${h.chapter}»:** ${h.parts.join(" … ")}`);
+      parts.push(`**${h.book.title}${h.chapter ? ` — باب «${h.chapter}»` : ""}:** ${h.parts.join(" … ")}`);
       if (!used.includes(h.book.title)) used.push(h.book.title);
     }
   }
@@ -527,6 +527,42 @@ export function personOf(question: string): string {
   return PERSON_QUESTION.test(`${asked} `) ? asked.replace(PERSON_QUESTION, "").split(" ").filter((word) => !isOrigin(word)).join(" ").trim() : "";
 }
 
+/** The question without words of origin ("الأيوبي"، "المجوسي"): books often leave them out beside the name. */
+export function withoutOrigin(question: string): string {
+  const normalized = normalizeArabic(question);
+  const shorter = normalized.split(" ").filter((word) => !isOrigin(word)).join(" ");
+  return buildQueryTerms(shorter).length ? shorter : normalized;
+}
+
+/** True when the text names the person; a kunya counts in any of its cases ("أبو" / "أبي" / "أبا"). */
+export function namesPerson(text: string, person: string): boolean {
+  if (!person) return true;
+  const name = person.split(" ").map((word) => (/^(ابو|ابي|ابا)$/.test(word) ? "(?:ابو|ابي|ابا)" : word)).join(" ");
+  return new RegExp(name).test(normalizeArabic(text));
+}
+
+/** Stretches of the books read around a mention of the asked words. */
+const HISTORY_PASSAGES = 6;
+
+/**
+ * Places inside the books where the asked words are mentioned, even in passing, found
+ * through the books' word list. Places the given chapters already cover are left out.
+ */
+export async function findHistoryMentions(question: string, known: HistoryChapter[] = []): Promise<HistoryChapter[]> {
+  const forms = new Map<number, string[]>();
+  for (const term of buildQueryTerms(withoutOrigin(question))) if (term.original && term.text.length >= 3) forms.set(term.source, [...(forms.get(term.source) ?? []), term.text]);
+  if (!forms.size) return [];
+  const groups = Array.from(forms.values());
+  // A kunya is listed whole in the books' word list ("ابو_لولوه"), apart from other uses of its second word.
+  const words = normalizeArabic(question).split(" ");
+  words.forEach((word, at) => {
+    const next = words[at + 1] ?? "";
+    if (/^[ولبف]?(ابو|ابي|ابا)$/.test(word) && next.length >= 3) groups.push([`ابو_${stem(next)}`]);
+  });
+  const passages = await findHistoryPassages(groups, HISTORY_PASSAGES + known.length);
+  return passages.filter((p) => !known.some((c) => c.book.id === p.book.id && p.start + p.size > c.start && p.start < c.start + c.size)).slice(0, HISTORY_PASSAGES);
+}
+
 /**
  * Picks at most one chapter per book from those the search ranked best. For a question
  * about a person, a chapter named after that person (a biography) wins over a chapter
@@ -602,11 +638,15 @@ export async function askIlluminated(question: string, language: AppLanguage = q
   }
   try {
     const { kind } = understandQuestion(normalizeArabic(trimmed));
-    const [index, sunan, chapters] = await Promise.all([
+    const openHistory = language === "ar" && HISTORY_KINDS.includes(kind);
+    const [index, sunan, titled] = await Promise.all([
       loadIndex(),
       language === "ar" ? sunanIndex().catch(() => []) : [],
-      language === "ar" && HISTORY_KINDS.includes(kind) ? findHistoryChapters(trimmed).catch(() => []) : [],
+      openHistory ? findHistoryChapters(trimmed).catch(() => []) : [],
     ]);
+    // Beyond chapters named after the question: the places where the books mention it in passing.
+    const chapters = openHistory ? [...titled, ...(await findHistoryMentions(trimmed, titled).catch(() => []))] : titled;
+    const core = withoutOrigin(trimmed);
     let verses = searchCorpus(trimmed, index.quran, VERSES_IN_ANSWER, 0.5);
     // A verse that speaks of the whole question leads the answer; otherwise the history books may.
     const verseCoversAll = coversEveryWord(trimmed, index.quran);
@@ -623,7 +663,7 @@ export async function askIlluminated(question: string, language: AppLanguage = q
       return { ok: true, answer, references: matches };
     }
     const wanted = verses.slice(0, VERSES_WITH_BOOKS).flatMap((verse) => booksFor(kind).map((book) => ({ book, verse })));
-    const [excerpts, history] = await Promise.all([
+    const [excerpts, history, historyReached] = await Promise.all([
       Promise.all(wanted.map(async ({ book, verse }): Promise<BookExcerpt> => {
         const [, surah, ayah] = /^q(\d+):(\d+)$/.exec(verse.id) ?? [];
         const text = surah && ayah ? await loadReferenceText(book.edition, Number(surah), Number(ayah)) : "";
@@ -632,29 +672,38 @@ export async function askIlluminated(question: string, language: AppLanguage = q
       Promise.all(chapters.map(async (chapter) => {
         const text = await readHistoryChapter(chapter);
         // A chapter is quoted only when its own text speaks of everything the question asks about.
-        let score = text ? mentionsTogether(trimmed, chapter.title, text) : 0;
+        let score = text ? mentionsTogether(core, chapter.title, text) : 0;
         // "Who is" is answered only by a chapter that names the person in full, not one with a namesake.
-        if (score && person.includes(" ")) score = normalizeArabic(`${chapter.title} ${text}`).includes(person) ? Math.floor(score / 100) + 1 : 0;
-        return { book: chapter.book, chapter: chapter.title, parts: score ? pickExcerpts(text, trimmed, 3, 600) : [], score };
+        if (score && person.includes(" ")) score = namesPerson(`${chapter.title} ${text}`, person) ? Math.floor(score / 100) + 1 : 0;
+        return { book: chapter.book, chapter: chapter.title, parts: score ? pickExcerpts(text, trimmed, 3, 600) : [], score, read: !!text };
       })).then((list) => {
         // The chapter named after the question leads; the candidates' own order (biographies first) settles ties.
         const answering = list.filter((h) => h.parts.length).sort((a, b) => b.score - a.score);
-        return answering.slice(0, HISTORY_CHAPTERS).map(({ book, chapter, parts }): HistoryExcerpt => ({ book, chapter, parts }));
+        // One book is quoted once, in its best place.
+        const once = answering.filter((h, i) => answering.findIndex((other) => other.book.id === h.book.id) === i);
+        return { reached: !list.length || list.some((h) => h.read), found: once.slice(0, HISTORY_CHAPTERS).map(({ book, chapter, parts }): HistoryExcerpt => ({ book, chapter, parts })) };
       }),
-    ]);
+    ]).then(([e, h]) => [e, h.found, h.reached] as const);
     let reached = excerpts.filter((e) => e.parts.length);
     if (history.length && !verseCoversAll) {
       // Verses that share only a word with the question would mislead; the history books answer it.
       verses = [];
       reached = [];
     }
+    if (person && !history.length && !verseCoversAll) {
+      // Asked who someone is: a verse sharing one word with the name is not an answer.
+      verses = [];
+      reached = [];
+    }
     if (!verses.length && !hadith.length && !history.length) {
-      return { ok: false, error: "تعذّر الوصول إلى كتب السيرة والتاريخ الآن. تأكد من اتصالك بالإنترنت ثم أعد المحاولة." };
+      return { ok: false, error: historyReached
+        ? "لم أجد لهذا السؤال ذكرًا واضحًا في القرآن والحديث وكتب السيرة والتاريخ التي بين يديّ. جرّب كتابة الاسم كاملًا أو بصيغة أخرى."
+        : "تعذّر الوصول إلى كتب السيرة والتاريخ الآن. تأكد من اتصالك بالإنترنت ثم أعد المحاولة." };
     }
     const references: CorpusEntry[] = [
       ...verses,
       ...reached.map((e) => ({ id: `${e.book.id}:${e.verse.id.slice(1)}`, label: `${e.book.title} — ${shortLabel(e.verse.label)}`, text: e.parts.join("\n\n…\n\n") })),
-      ...history.map((h, i) => ({ id: `history:${h.book.id}:${i}`, label: `${h.book.title} — ${h.chapter}`, text: h.parts.join("\n\n…\n\n") })),
+      ...history.map((h, i) => ({ id: `history:${h.book.id}:${i}`, label: h.chapter ? `${h.book.title} — ${h.chapter}` : h.book.title, text: h.parts.join("\n\n…\n\n") })),
       ...hadith,
     ];
     return { ok: true, answer: composeAnswer(trimmed, verses, reached, hadith, kind, history), references, ...(verses.length && !reached.length ? { offline: true } : {}) };

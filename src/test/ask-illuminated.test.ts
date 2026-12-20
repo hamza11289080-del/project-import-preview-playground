@@ -191,3 +191,26 @@ describe("Illuminated Book history books", () => {
     expect(picked.map((c) => c.title)).toEqual(["أ", "ب"]);
   });
 });
+
+describe("Illuminated Book mentions inside the history books", () => {
+  it("reads the books' word list back into block numbers", async () => {
+    const { unpackBlocks } = await import("@/quran/lib/history-books");
+    expect(unpackBlocks("a.1.10")).toEqual([10, 11, 73]);
+  });
+
+  it("puts first the place holding more of the asked words, then the rarer word", async () => {
+    const { rankBlocks } = await import("@/quran/lib/history-books");
+    // Block 40 holds both asked words; 7 holds only the rare one; 90 only the common one.
+    expect(rankBlocks([[7, 40], [40, 90, 200, 300]], 1000, 3)).toEqual([40, 7, 90]);
+    // Neighbours of a chosen block are covered by the passage read around it.
+    expect(rankBlocks([[40, 41, 60]], 1000, 3)).toEqual([40, 60]);
+  });
+
+  it("recognises a kunya in any of its cases and drops the word of origin", async () => {
+    const { namesPerson, personOf, withoutOrigin } = await import("@/quran/lib/ask-illuminated");
+    expect(personOf("من هو أبو لؤلؤة المجوسي؟")).toBe("ابو لولوه");
+    expect(namesPerson("فطعنه أبي لؤلؤة غلام المغيرة بن شعبة", "ابو لولوه")).toBe(true);
+    expect(namesPerson("وكان عنده لؤلؤة ثمينة", "ابو لولوه")).toBe(false);
+    expect(withoutOrigin("من هو أبو لؤلؤة المجوسي")).toBe("من هو ابو لولوه");
+  });
+});
