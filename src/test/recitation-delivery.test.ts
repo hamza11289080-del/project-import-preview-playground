@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
-import { localRecitationFile, setBaseRecitationFiles, setRecitationAssetsPath } from "@/quran/lib/recitation-assets";
+import { isMurattalOnPhone, isRecitationPackEnabled, localRecitationFile, setBaseRecitationFiles, setRecitationAssetsPath, setRecitationPackEnabled } from "@/quran/lib/recitation-assets";
 
 const script = resolve("scripts/prepare-asset-pack.mjs");
 describe("native recitation distribution", () => {
@@ -53,10 +53,19 @@ describe("native recitation distribution", () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
   it("reads base files from the app and the rest from the pack", () => {
+    setRecitationPackEnabled(true);
     setRecitationAssetsPath("/pack");
     setBaseRecitationFiles(["114.mp3"]);
     expect(localRecitationFile("114.mp3")).toBe("/audio/murattal/114.mp3");
     expect(localRecitationFile("2.part0")).toContain("/pack/audio/murattal/2.part0");
     setBaseRecitationFiles([]);
+    setRecitationPackEnabled(false);
+  });
+  it("ships every recitation inside the app while fast-follow is cancelled", () => {
+    expect(isRecitationPackEnabled()).toBe(false);
+    expect(localRecitationFile("2.part0")).toBe("/audio/murattal/2.part0");
+    expect(isMurattalOnPhone(["2.part0", "50.mp3"])).toBe(true);
+    expect(readFileSync(resolve("android/app/build.gradle"), "utf8")).not.toContain("assetPacks");
+    expect(readFileSync(resolve("package.json"), "utf8")).not.toMatch(/"build:android":[^\n]*prepare-asset-pack/);
   });
 });

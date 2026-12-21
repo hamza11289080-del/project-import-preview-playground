@@ -12,7 +12,7 @@
     "format": "prettier --write .",
     "test": "vitest run",
     "test:watch": "vitest",
-    "build:android": "cross-env CAPACITOR_BUILD=1 vite build && node scripts/prepare-asset-pack.mjs",
+    "build:android": "cross-env CAPACITOR_BUILD=1 vite build",
     "cap:sync": "bun run build:android && cap sync android",
     "cap:open": "cap open android"
   },

@@ -4,14 +4,15 @@ import { useLanguage } from "./language-provider";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "./ui/dialog";
 import { Progress } from "./ui/progress";
 import { Button } from "./ui/button";
-import { isNativeRecitationDelivery, isRecitationPackRemovedByUser, loadBaseRecitationFiles, RecitationAssets, setRecitationAssetsPath, setRecitationPackRemovedByUser, type AssetState } from "../lib/recitation-assets";
+import { isNativeRecitationDelivery, isRecitationPackEnabled, isRecitationPackRemovedByUser, loadBaseRecitationFiles, RecitationAssets, setRecitationAssetsPath, setRecitationPackRemovedByUser, type AssetState } from "../lib/recitation-assets";
 
 export function AppPreparation() {
   const { pick } = useLanguage();
   const [state, setState] = useState<AssetState | null>(null);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    if (!isNativeRecitationDelivery()) return;
+    // With the pack off, every recitation is already inside the app: nothing to prepare.
+    if (!isNativeRecitationDelivery() || !isRecitationPackEnabled()) return;
     let disposed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let requested = false;

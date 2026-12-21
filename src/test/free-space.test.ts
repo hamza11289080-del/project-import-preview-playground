@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readTranslationVerses, translationUrl } from "@/quran/lib/quran-translation-online";
 import { loadQuranTranslation, loadTranslationStrict } from "@/quran/lib/english-quran";
-import { clearRecitationAssetsPath, isMurattalOnPhone, setBaseRecitationFiles, setRecitationAssetsPath } from "@/quran/lib/recitation-assets";
+import { clearRecitationAssetsPath, isMurattalOnPhone, setBaseRecitationFiles, setRecitationAssetsPath, setRecitationPackEnabled } from "@/quran/lib/recitation-assets";
 import { murattalFileNames } from "@/quran/lib/offline-audio";
 
 afterEach(() => { vi.unstubAllGlobals(); });
@@ -37,6 +37,7 @@ describe("Quran translations read online", () => {
 
 describe("free up space", () => {
   it("keeps surahs shipped inside the app playable after the added recitations are removed", () => {
+    setRecitationPackEnabled(true);
     setBaseRecitationFiles(["1.mp3", "114.mp3"]);
     setRecitationAssetsPath("/pack");
     expect(isMurattalOnPhone(murattalFileNames(50))).toBe(true);
@@ -47,5 +48,6 @@ describe("free up space", () => {
     setRecitationAssetsPath("/pack");
     expect(isMurattalOnPhone(murattalFileNames(2))).toBe(true);
     setBaseRecitationFiles([]);
+    setRecitationPackEnabled(false);
   });
 });

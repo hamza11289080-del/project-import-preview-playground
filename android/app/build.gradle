@@ -2,7 +2,6 @@ apply plugin: 'com.android.application'
 
 android {
     namespace = "app.lovable.quranreader"
-    assetPacks = [":recitations"]
     compileSdk = rootProject.ext.compileSdkVersion
     defaultConfig {
         applicationId "app.lovable.quranreader"

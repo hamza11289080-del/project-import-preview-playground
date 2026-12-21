@@ -8,7 +8,7 @@ import { APP_LANGUAGES, LANGUAGE_INFO, isExtraLanguage, type ExtraLanguage } fro
 import { listDownloadedRecitations, removeDownloadedRecitations, type DownloadedRecitation } from "@/quran/lib/offline-audio";
 import { removeTranslation, savedTranslationCount, TRANSLATION_EVENT } from "@/quran/lib/quran-translation-online";
 import {
-  clearRecitationAssetsPath, isNativeRecitationDelivery, isRecitationPackReady, isRecitationPackRemovedByUser,
+  clearRecitationAssetsPath, isNativeRecitationDelivery, isRecitationPackEnabled, isRecitationPackReady, isRecitationPackRemovedByUser,
   RecitationAssets, RECITATION_PACK_EVENT, setRecitationAssetsPath, setRecitationPackRemovedByUser,
 } from "@/quran/lib/recitation-assets";
 
@@ -23,7 +23,7 @@ export function FreeSpace() {
   const [translations, setTranslations] = useState<{ language: ExtraLanguage; count: number }[]>([]);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
-  const native = isNativeRecitationDelivery();
+  const native = isNativeRecitationDelivery() && isRecitationPackEnabled();
   const [pack, setPack] = useState<{ status: "ready" | "removed" | "downloading" | "waiting"; progress: number }>(
     () => ({ status: isRecitationPackReady() ? "ready" : isRecitationPackRemovedByUser() ? "removed" : "waiting", progress: 0 }));
   const alive = useRef(true);

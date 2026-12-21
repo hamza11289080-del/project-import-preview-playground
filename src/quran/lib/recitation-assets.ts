@@ -11,6 +11,14 @@ export const RecitationAssets = registerPlugin<{
   /** Deletes the fast-follow recitations from the phone; Google Play can deliver them again with start(). */
   remove(): Promise<void>;
 }>("RecitationAssets");
+/**
+ * Off: every recitation ships inside the Android app itself. On: Google Play delivers most
+ * of them after installation as a separate pack (also needs the Gradle and build-script steps
+ * in android/PLAY-ASSET-DELIVERY.md).
+ */
+let packEnabled = false;
+export const isRecitationPackEnabled = () => packEnabled;
+export function setRecitationPackEnabled(enabled: boolean) { packEnabled = enabled; }
 let audioRoot = "/audio/murattal";
 let packReady = false;
 export function setRecitationAssetsPath(path: string) {
@@ -41,7 +49,7 @@ export function setRecitationPackRemovedByUser(removed: boolean) {
 export const isRecitationPackReady = () => packReady;
 /** Whether every file of a murattal surah can be played from the phone right now (Android app). */
 export function isMurattalOnPhone(files: string[]) {
-  return files.every(file => baseFiles.has(file) || packReady);
+  return !packEnabled || files.every(file => baseFiles.has(file) || packReady);
 }
 export const hasBaseRecitationFile = (filename: string) => baseFiles.has(filename);
 const BASE_ROOT = "/audio/murattal";
@@ -55,5 +63,5 @@ export async function loadBaseRecitationFiles() {
     if (Array.isArray(files)) setBaseRecitationFiles(files.filter((f): f is string => typeof f === "string"));
   } catch { /* no list: every file is read from the pack */ }
 }
-export function localRecitationFile(filename: string) { return `${baseFiles.has(filename) ? BASE_ROOT : audioRoot}/${filename}`; }
+export function localRecitationFile(filename: string) { return `${!packEnabled || baseFiles.has(filename) ? BASE_ROOT : audioRoot}/${filename}`; }
 export function isNativeRecitationDelivery() { return Capacitor.getPlatform() === "android"; }

@@ -56,3 +56,7 @@
 - [x] "Free up space" in Settings: delete recitations from the phone and download them again.
 - [x] Point the Illuminated Book answer service and the privacy policy link at this project's published site.
 - [ ] Check "Free up space" (removing and re-downloading the added recitations) on a Play-installed Android release — needs a signed AAB on Google Play.
+
+- [x] Finish Illuminated Book: find names mentioned in passing (word list of the history books)
+- [x] Cancel the Android fast-follow recitations pack (user request, Dec 21)
+- [ ] Give the user only the files changed for that cancellation

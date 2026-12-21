@@ -1,5 +1,7 @@
 # Google Play recitation delivery
 
+> **Currently off.** Every recitation ships inside the app itself, so a plain APK plays all surahs. To turn the pack back on: add `assetPacks = [":recitations"]` to `app/build.gradle`, `include ':recitations'` to `settings.gradle`, append `&& node scripts/prepare-asset-pack.mjs` to the `build:android` script, and set `packEnabled = true` in `src/quran/lib/recitation-assets.ts`. The rest of this page describes the pack when it is on.
+
 The base app retains Quran text, books, quizzes, artwork and fonts. The base app also carries as many murattal surahs as fit a 130 MB first-download target (Al-Fatiha, then from surah 114 backwards; listed in `audio/murattal/base-files.json`); change the target with `RECITATION_BASE_TARGET_MB`. The remaining murattal audio is delivered by Google Play as a `fast-follow` asset pack named `recitations`. Google Play initiates delivery after installation; timing depends on connectivity, available storage and user consent. The web version still serves all original assets.
 
 ## Release

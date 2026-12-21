@@ -108,7 +108,7 @@ export async function readHistoryChapter(chapter: HistoryChapter): Promise<strin
   // A long chapter is read only in part, so its last line may be cut.
   const whole = raw.endsWith("\n") ? raw : raw.slice(0, raw.lastIndexOf("\n") + 1) || raw;
   // A passage starts in the middle of a line (and maybe of a letter): drop that broken line.
-  const text = cleanChapter(chapter.passage && chapter.start > 0 ? whole.slice(whole.indexOf("\n") + 1) : whole);
+  const text = cleanChapter(chapter.passage && chapter.start > 0 ? whole.slice(whole.indexOf("\n") + 1).replace(/^~~/, "") : whole);
   chapterCache.set(key, text);
   return text;
 }
