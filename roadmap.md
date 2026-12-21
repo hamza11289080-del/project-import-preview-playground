@@ -59,4 +59,4 @@
 
 - [x] Finish Illuminated Book: find names mentioned in passing (word list of the history books)
 - [x] Cancel the Android fast-follow recitations pack (user request, Dec 21)
-- [ ] Give the user only the files changed for that cancellation
+- [x] Give the user only the files changed for that cancellation
