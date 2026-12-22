@@ -38,11 +38,11 @@ use the editor.
 - Android builds (`CAPACITOR_BUILD=1`, via `cap:sync`) switch TanStack Start to SPA mode with a prerendered `index.html`, because the APK loads files offline and has no server; web builds stay server-rendered.
 - The AdMob app ID must live in `android/app/src/main/AndroidManifest.xml` (via `@string/admob_app_id`) as well as `capacitor.config.ts`, because Google Mobile Ads crashes at launch without the manifest entry.
 - Illuminated Book answers are composed on the device with no AI or server: `ask-illuminated.ts` ranks the bundled Quran/tafsir/hadith, then quotes matching excerpts from per-verse reference books on jsDelivr (`REFERENCE_BOOKS`); without internet it answers from the bundled texts alone, because the owner wants no dependency on Lovable or Gemini. `illuminated-question.ts` maps dialect words and detects the question kind, which picks the books and the answer's wording; sahih/hasan hadiths of the Sunan are read online once and kept in the Cache API.
-- Bundled murattal MP3s are VBR, so each file (and each split surah, before splitting) must carry a Xing header with TOC; without it players misreport total length and elapsed time.
+- Bundled murattal recitations are Ogg Opus (`.ogg`, mono, about 12 kbps) rebuilt from the 128 kbps source by `scripts/build-recitations.sh`; files over 8 MiB are stored as byte chunks (`SPLIT_MURATTAL`) and joined at runtime. `.ogg` is used because Android keeps it uncompressed in the APK.
 
 - Nawawi, Bukhari and Muslim ship inside the APK and are read straight from it on native (no Cache API); other hadith books and all tafsir are fetched from jsDelivr (`hadith-list.ts`, `tafsir-online.ts`) to keep the download small, online books being saved trimmed in the Cache API. Caching is best-effort and must never block reading.
 - Player auto-advance tags each audio source with its surah number so a stale source from the previous surah is never loaded or played.
-- The murattal player maps every MP3 frame of the loaded recitation and seeks by playing a blob slice from the exact frame (clock = slice start + element time), because the browser's 100-entry VBR seek table lands up to ~20 s off on long surahs.
+- The murattal player seeks with the audio element itself (`seekAudio`), because Ogg pages carry exact timestamps; no frame map or blob slicing is needed.
 - Both recitation players use the shared media-clock hook and source identity; derive time from the audio element and seekable ranges, never estimated timers, to prevent drift and stale durations; the hook pins the total once known, because VBR seeks make the browser stretch it near the end.
 - Keep Qibla alignment in a pure angle-comparison helper with hysteresis, and expire missing sensor readings so the light cannot falsely remain green.
 - Keep app wording in the shared Arabic/English language provider and bundle the English Quran as per-surah modules, so language choice persists and the APK reads the translation offline.
@@ -58,7 +58,7 @@ use the editor.
 - Android builds compile JS/CSS for older WebViews (Chrome 79+, minSdk 24 = Android 7), so older phones can run the APK.
 - The phone back button goes back through WebView history and exits the app only when there is no previous page (MainActivity callback).
 - Personal data (listening/reading position, notes, memorization plan, stats) stays in localStorage via `src/quran/lib/personal-store.ts`; memorization rules are pure functions in `src/quran/lib/hifz.ts` with tests, so nothing personal leaves the phone.
-- The murattal player's resume, speed, sleep timer and A–B/repeat-count features hang off the existing exact-seek `seekTo`, so resumed and looped positions stay frame-accurate.
+- The murattal player's resume, speed, sleep timer and A–B/repeat-count features all go through its single `seekTo`; a resume across surahs is applied once the new recitation's metadata has loaded.
 - Unified search matches and highlights via `normalizeWithMap` in `quran-search.ts`, so diacritic-free queries highlight the original diacritized words.
 - Share-as-image draws on a canvas and uses @capacitor/share + filesystem on native (WebView has no Web Share for files).
 - The Android home-screen widget reads prayer times the prayer page pushes through the `PrayerWidget` plugin (SharedPreferences) and re-schedules itself after each prayer.

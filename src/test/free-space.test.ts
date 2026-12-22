@@ -38,7 +38,7 @@ describe("Quran translations read online", () => {
 describe("free up space", () => {
   it("keeps surahs shipped inside the app playable after the added recitations are removed", () => {
     setRecitationPackEnabled(true);
-    setBaseRecitationFiles(["1.mp3", "114.mp3"]);
+    setBaseRecitationFiles(["1.ogg", "114.ogg"]);
     setRecitationAssetsPath("/pack");
     expect(isMurattalOnPhone(murattalFileNames(50))).toBe(true);
     clearRecitationAssetsPath();

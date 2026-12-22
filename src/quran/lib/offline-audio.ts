@@ -4,10 +4,13 @@ import { isMurattalOnPhone, isNativeRecitationDelivery, localRecitationFile } fr
 export type RecitationType = "murattal" | "tajweed";
 
 const AUDIO_CACHE_NAME = "quran-recitation-audio-v1";
+/** Bundled murattal recitations are Ogg Opus (smaller than MP3 at a clearer sound). */
+const MURATTAL_EXT = "ogg";
+const MURATTAL_TYPE = "audio/ogg";
 
 
 /** Large surahs are bundled as several byte-chunks that are joined at runtime. */
-const SPLIT_MURATTAL: Record<number, number> = { 2: 3, 3: 2, 4: 2 };
+const SPLIT_MURATTAL: Record<number, number> = { 2: 2 };
 
 function getSplitParts(number: number) {
   const count = SPLIT_MURATTAL[number];
@@ -22,7 +25,7 @@ async function fetchSplitBlob(parts: string[], onProgress?: (p: number) => void,
     blobs.push(await res.blob());
     onProgress?.(Math.round(((i + 1) / parts.length) * 100));
   }
-  return new Blob(blobs, { type: "audio/mpeg" });
+  return new Blob(blobs, { type: MURATTAL_TYPE });
 }
 
 export function isSplitMurattal(number: number) {
@@ -31,7 +34,7 @@ export function isSplitMurattal(number: number) {
 
 /** Murattal recitations bundled with the app itself. */
 export function getLocalMurattalUrl(number: number) {
-  return localRecitationFile(`${number}.mp3`);
+  return localRecitationFile(`${number}.${MURATTAL_EXT}`);
 }
 
 export function getRecitationUrl(type: RecitationType, number: number) {
@@ -53,7 +56,7 @@ async function getAudioCache() {
 /** File names of one murattal surah as they are stored (large surahs are split). */
 export function murattalFileNames(number: number) {
   const count = SPLIT_MURATTAL[number];
-  return count ? Array.from({ length: count }, (_, i) => `${number}.part${i}`) : [`${number}.mp3`];
+  return count ? Array.from({ length: count }, (_, i) => `${number}.part${i}`) : [`${number}.${MURATTAL_EXT}`];
 }
 /** In the Android app: false when the surah was removed from the phone to free space. */
 export function isMurattalAvailable(number: number) {
@@ -84,7 +87,7 @@ export async function downloadRecitation(
   if (splitParts) {
     onProgress?.(0);
     const blob = await fetchSplitBlob(splitParts, onProgress, signal);
-    await cache.put(url, new Response(blob, { headers: { "Content-Type": "audio/mpeg" } }));
+    await cache.put(url, new Response(blob, { headers: { "Content-Type": MURATTAL_TYPE } }));
     onProgress?.(100);
     window.dispatchEvent(new Event("quran-offline-audio-updated"));
     return;
@@ -179,7 +182,7 @@ export async function listDownloadedRecitations(): Promise<DownloadedRecitation[
   const items: DownloadedRecitation[] = [];
   for (const request of await cache.keys()) {
     const tajweed = /Almusshaf-Al-Mojawwad\/(\d+)\.mp3$/.exec(request.url);
-    const murattal = /\/audio\/murattal\/(\d+)\.mp3$/.exec(request.url);
+    const murattal = /\/audio\/murattal\/(\d+)\.(?:ogg|mp3)$/.exec(request.url);
     const match = tajweed ?? murattal;
     if (!match) continue;
     let bytes = 0;
@@ -194,8 +197,9 @@ export async function removeDownloadedRecitations(items: Pick<DownloadedRecitati
   if (typeof window === "undefined" || !("caches" in window)) return;
   const cache = await getAudioCache();
   for (const item of items) {
-    const suffix = item.type === "tajweed" ? `Almusshaf-Al-Mojawwad/${item.number.toString().padStart(3, "0")}.mp3` : `/audio/murattal/${item.number}.mp3`;
-    for (const request of await cache.keys()) if (request.url.endsWith(suffix)) await cache.delete(request);
+    // Murattal copies saved before the move to Ogg Opus still carry the old .mp3 address.
+    const suffixes = item.type === "tajweed" ? [`Almusshaf-Al-Mojawwad/${item.number.toString().padStart(3, "0")}.mp3`] : [`/audio/murattal/${item.number}.${MURATTAL_EXT}`, `/audio/murattal/${item.number}.mp3`];
+    for (const request of await cache.keys()) if (suffixes.some(suffix => request.url.endsWith(suffix))) await cache.delete(request);
   }
   window.dispatchEvent(new Event("quran-offline-audio-updated"));
 }
